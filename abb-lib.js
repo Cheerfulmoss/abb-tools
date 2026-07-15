@@ -117,5 +117,24 @@ var ABBLib = (function () {
         return parser.parseFromString(html, "text/html");
     }
 
-    return { parseTorrentDocument, buildMagnet, fetchTorrentPage, log, warn };
+    /**
+     * Parse book metadata (author, narrator, format, bitrate, abridged status)
+     * from a torrent detail page. Returns null if the description block isn't found.
+     * @param {Document} doc
+     * @returns {{author: string|null, narrator: string|null, format: string|null, bitrate: string|null, abridged: string|null}|null}
+     */
+    function parseBookMeta(doc) {
+        const desc = doc.querySelector(".desc");
+        if (!desc) return null;
+
+        return {
+            author: desc.querySelector(".author")?.textContent.trim() || null,
+            narrator: desc.querySelector(".narrator")?.textContent.trim() || null,
+            format: desc.querySelector(".format")?.textContent.trim() || null,
+            bitrate: desc.querySelector(".bitrate")?.textContent.trim() || null,
+            abridged: desc.querySelector(".is_abridged")?.textContent.trim() || null,
+        };
+    }
+
+    return { parseTorrentDocument, buildMagnet, fetchTorrentPage, parseBookMeta, log, warn };
 })();
