@@ -165,7 +165,7 @@ var ABBLib = (function () {
 
             const text = cells[0].textContent.trim();
             if (!text) return;
-            if (text.startsWith("_____padding_file_")) return;
+            if (text.includes("padding_file")) return;
             if (/^this is a multifile torrent$/i.test(text)) return;
 
             const match = text.match(sizeRegex);
