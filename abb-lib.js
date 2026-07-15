@@ -136,5 +136,70 @@ var ABBLib = (function () {
         };
     }
 
-    return { parseTorrentDocument, buildMagnet, fetchTorrentPage, parseBookMeta, log, warn };
+    /**
+     * Detect whether a torrent is a single large file or split into many
+     * chapter-sized files, based on file size distribution: if most individual
+     * files fall in a typical chapter-size range (0-120MB), it's treated as
+     * multifile. ABB's own "This is a Multifile Torrent" label is unreliable
+     * (it can fire for a single audio file bundled with an NFO/cover, or miss
+     * genuinely chaptered releases), so it's reported separately for reference
+     * rather than used to decide isMultifile.
+     * @param {Document} doc
+     * @returns {{isMultifile: boolean, method: "heuristic"|"unknown", fileCount: number, smallFileRatio: number|null, explicitLabel: boolean, disagreesWithLabel: boolean}}
+     */
+    function detectMultifile(doc) {
+        const rows = [...doc.querySelectorAll("table tr")];
+
+        const explicitLabel = rows.some(
+            row => row.textContent.trim() === "This is a Multifile Torrent"
+        );
+
+        const sizeRegex = /^(.+?)\s+([\d.]+)\s*(Bytes|KBs|MBs|GBs)$/i;
+        const toMB = { bytes: 1 / 1e6, kbs: 1 / 1024, mbs: 1, gbs: 1024 };
+
+        const files = [];
+        rows.forEach(row => {
+            const cells = row.querySelectorAll("td");
+            // File-listing rows are a single merged cell (colspan=2).
+            if (cells.length !== 1) return;
+
+            const text = cells[0].textContent.trim();
+            if (!text) return;
+            if (text.startsWith("_____padding_file_")) return;
+            if (/^this is a multifile torrent$/i.test(text)) return;
+
+            const match = text.match(sizeRegex);
+            if (!match) return;
+
+            const [, name, amount, unit] = match;
+            const sizeMB = parseFloat(amount) * (toMB[unit.toLowerCase()] ?? 1);
+            files.push({ name: name.trim(), sizeMB });
+        });
+
+        if (!files.length) {
+            return {
+                isMultifile: null,
+                method: "unknown",
+                fileCount: 0,
+                smallFileRatio: null,
+                explicitLabel,
+                disagreesWithLabel: false,
+            };
+        }
+
+        const smallCount = files.filter(f => f.sizeMB >= 0 && f.sizeMB <= 120).length;
+        const smallFileRatio = smallCount / files.length;
+        const isMultifile = files.length > 1 && smallFileRatio > 0.5;
+
+        return {
+            isMultifile,
+            method: "heuristic",
+            fileCount: files.length,
+            smallFileRatio,
+            explicitLabel,
+            disagreesWithLabel: isMultifile !== explicitLabel,
+        };
+    }
+
+    return { parseTorrentDocument, buildMagnet, fetchTorrentPage, parseBookMeta, detectMultifile, log, warn };
 })();
