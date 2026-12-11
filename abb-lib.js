@@ -70,7 +70,7 @@ var ABBLib = (function () {
 
     const HASH = /^[a-f0-9]{40}$/i;
     const TRACKER_URL = /^(udp|https?|wss?):\/\/\S+$/i;
-    const AUDIO_EXT = /\.(mp3|m4a|m4b|aac|ogg|oga|opus|flac|wav|wma|mka|aax|aa|ape|alac)$/i;
+    const AUDIO_EXT = /\.(mp3|mp4|m4a|m4b|aac|ogg|oga|opus|flac|wav|wma|mka|aax|aa|ape|alac)$/i;
     const ABB_HOST = /^(www\.)?audiobookbay\./i;
 
     /** A 40-character hex info hash in lowercase, or null for anything else. */
@@ -81,10 +81,13 @@ var ABBLib = (function () {
 
     /* ════════════════════════════ Parsing ════════════════════════════ */
 
+    /** A row label as a key: "Info Hash:" and "InfoHash" both become "info hash". */
+    const labelOf = cell => clean(cell.textContent).replace(/:$/, "").toLowerCase().replace(/^info\s*hash$/, "info hash");
+
     /** The table holding "Info Hash:", "Tracker:" and the file list, or null. */
     function findInfoTable(doc) {
         for (const td of doc.querySelectorAll("td")) {
-            if (/^info\s*hash:?$/i.test(clean(td.textContent))) return td.closest("table");
+            if (labelOf(td) === "info hash") return td.closest("table");
         }
         return null;
     }
@@ -108,15 +111,20 @@ var ABBLib = (function () {
             const cells = row.cells;
             if (cells.length === 1) { fileRows.push(clean(cells[0].textContent)); continue; }
             if (cells.length < 2) continue;
-            const key = clean(cells[0].textContent).replace(/:$/, "").toLowerCase();
+            const key = labelOf(cells[0]);
             const value = clean(cells[1].textContent);
             // "Announce URL" is the main tracker; "Tracker" rows repeat it and add backups.
-            if (key === "tracker" || key === "announce url") trackers.push(value);
-            else if (key === "info hash") rawHash = value;
+            if (key === "tracker" || key === "announce url") {
+                if (TRACKER_URL.test(value)) trackers.push(value);
+                else if (value) errors.push(`Left out a tracker that is not a URL: "${value}"`);
+            } else if (key === "info hash") {
+                rawHash = value;
+            }
         }
 
         const infoHash = normalizeHash(rawHash);
-        if (table && !infoHash) errors.push(`The info hash "${rawHash}" is not 40 hex characters.`);
+        if (table && !rawHash) errors.push("The Info Hash row is empty.");
+        else if (table && !infoHash) errors.push(`The info hash "${rawHash}" is not 40 hex characters.`);
 
         const title = clean((doc.querySelector(".postTitle h1") || doc.querySelector("h1"))?.textContent) || null;
         if (!title) errors.push("No title found; the magnet will have no name.");
@@ -124,7 +132,7 @@ var ABBLib = (function () {
         return {
             infoHash,
             title,
-            trackers: [...new Set(trackers.filter(t => TRACKER_URL.test(t)))],
+            trackers: [...new Set(trackers)],
             fileRows,
             errors,
         };
@@ -242,7 +250,7 @@ var ABBLib = (function () {
             const timer = setTimeout(() => ctrl.abort(), settings.fetchTimeoutMs);
             const started = Date.now();
             try {
-                const res = await fetch(url, { credentials: "same-origin", signal: ctrl.signal });
+                const res = await fetch(url, { signal: ctrl.signal });
                 if (!res.ok) {
                     const err = new Error(`HTTP ${res.status}${res.statusText ? " " + res.statusText : ""}`);
                     err.retryable = res.status >= 500 || res.status === 429;
@@ -277,7 +285,12 @@ var ABBLib = (function () {
     /** A cached analyze() result for this URL, or null. Never makes a request. */
     function getCached(url) {
         if (!settings.cacheResults) return null;
-        try { return JSON.parse(sessionStorage.getItem(CACHE_PREFIX + cacheKey(url))) || null; } catch { return null; }
+        try {
+            const hit = JSON.parse(sessionStorage.getItem(CACHE_PREFIX + cacheKey(url)));
+            return hit && hit.magnet ? hit : null;
+        } catch {
+            return null;
+        }
     }
 
     function setCached(url, value) {
@@ -317,15 +330,17 @@ var ABBLib = (function () {
             }
         })();
 
+        // Held only while the request is running: afterwards the session cache answers,
+        // and a failure is free to be tried again.
         inFlight.set(key, promise);
-        promise.catch(() => inFlight.delete(key));
+        promise.catch(() => {}).finally(() => inFlight.delete(key));
         return promise;
     }
 
     /** Run worker over items with at most `limit` running at once. */
     async function runPool(items, limit, worker) {
         let next = 0;
-        const lanes = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+        const lanes = Array.from({ length: Math.max(1, Math.min(Math.floor(Number(limit)) || 1, items.length)) }, async () => {
             while (next < items.length) await worker(items[next++]);
         });
         await Promise.all(lanes);
